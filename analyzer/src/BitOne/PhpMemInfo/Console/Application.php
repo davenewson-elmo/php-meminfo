@@ -2,11 +2,13 @@
 
 namespace BitOne\PhpMemInfo\Console;
 
+use BitOne\PhpMemInfo\Console\Command\DiffCommand;
+use BitOne\PhpMemInfo\Console\Command\LeakReportCommand;
 use BitOne\PhpMemInfo\Console\Command\QueryCommand;
 use BitOne\PhpMemInfo\Console\Command\ReferencePathCommand;
 use BitOne\PhpMemInfo\Console\Command\SummaryCommand;
+use BitOne\PhpMemInfo\Console\Command\SurvivorsCommand;
 use BitOne\PhpMemInfo\Console\Command\TopChildrenCommand;
-use BitOne\PhpMemInfo\Console\Command\TopSizeCommand;
 use Symfony\Component\Console\Application as BaseApplication;
 
 /**
@@ -20,9 +22,12 @@ class Application extends BaseApplication
     {
         parent::__construct('PHP Meminfo Dump Analyzer', '0.1');
 
+        $this->add(new SummaryCommand());
         $this->add(new QueryCommand());
         $this->add(new ReferencePathCommand());
-        $this->add(new SummaryCommand());
         $this->add(new TopChildrenCommand());
+        $this->add(new DiffCommand());
+        $this->add(new LeakReportCommand());
+        $this->add(new SurvivorsCommand());
     }
 }

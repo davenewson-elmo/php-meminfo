@@ -1,189 +1,103 @@
 <?php
 
+declare(strict_types=1);
+
 namespace BitOne\PhpMemInfo\Console\Command;
 
-use BitOne\PhpMemInfo\Analyzer\QueryExecutor;
-use BitOne\PhpMemInfo\Loader;
+use BitOne\PhpMemInfo\Analyzer\AnalysisContext;
 use Symfony\Component\Console\Command\Command;
-use Symfony\Component\Console\Helper\Table;
-use Symfony\Component\Console\Helper\TableSeparator;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
- * Command to list items based on query.
- *
- * @author    Benoit Jacquemont <benoit.jacquemont@gmail.com>
- * @copyright 2016 Benoit Jacquemont
- * @license   http://opensource.org/licenses/MIT MIT
+ * Query items in a memory dump by class, type, or other filters.
  */
 class QueryCommand extends Command
 {
-    /**
-     * {@inheritedDoc}.
-     */
-    protected function configure()
+    protected static $defaultName = 'query';
+
+    protected function configure(): void
     {
         $this
-            ->setName('query')
-            ->setDescription('Basic querying on memory dump')
-            ->addArgument(
-                'dump-file',
-                InputArgument::REQUIRED,
-                'PHP Meminfo Dump File in JSON format'
-            )
-            ->addOption(
-                'filters',
-                'f',
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Filter on an attribute. Operators: =, ~. Example: class~User'
-            )
-            ->addOption(
-                'limit',
-                'l',
-                InputOption::VALUE_REQUIRED,
-                'Number of results limit (default 10).'
-            );
+            ->setDescription('Query items in a memory dump')
+            ->addArgument('dump-file', InputArgument::REQUIRED, 'Path to the php-meminfo JSON dump')
+            ->addOption('class', 'c', InputOption::VALUE_REQUIRED, 'Filter by class name (substring match)')
+            ->addOption('type', 't', InputOption::VALUE_REQUIRED, 'Filter by type (object, array, string, etc.)')
+            ->addOption('orphans-only', 'o', InputOption::VALUE_NONE, 'Only show orphaned items')
+            ->addOption('min-size', null, InputOption::VALUE_REQUIRED, 'Minimum shallow size in bytes')
+            ->addOption('limit', 'l', InputOption::VALUE_REQUIRED, 'Max items to display', '50');
     }
 
-    /**
-     * {@inheritdoc}
-     */
-    protected function execute(InputInterface $input, OutputInterface $output)
+    protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $dumpFilename = $input->getArgument('dump-file');
+        $dumpFile = $input->getArgument('dump-file');
+        $classFilter = $input->getOption('class');
+        $typeFilter = $input->getOption('type');
+        $orphansOnly = $input->getOption('orphans-only');
+        $minSize = $input->getOption('min-size') ? (int) $input->getOption('min-size') : null;
+        $limit = (int) $input->getOption('limit');
 
-        $filters = [];
-        $limit = 10;
+        $ctx = new AnalysisContext();
+        $ctx->load($dumpFile);
 
-        if (null !== $input->getOption('filters')) {
-            $rawFilters = $input->getOption('filters');
-            $filters = $this->convertFilters($rawFilters);
-        }
-
-        if (null !== $input->getOption('limit')) {
-            $limit = $input->getOption('limit');
-        }
-
-        $loader = new Loader();
-
-        $items = $loader->load($dumpFilename);
-
-        $queryExecutor = new QueryExecutor($items);
-
-        $results = $queryExecutor->executeQuery($filters, $limit);
-
-        $table = new Table($output);
-        if ($input->hasOption('verbose') && $input->getOption('verbose')) {
-            $this->formatDetailedTable($results, $table);
-        } else {
-            $this->formatSimpleTable($results, $table);
-        }
-
-        $table->render();
-
-        return 0;
-    }
-
-    /**
-     * Convert raw filters provided by the user into structured filter.
-     *
-     * @param array $rawFilters
-     *
-     * @return array
-     */
-    protected function convertFilters(array $rawFilters)
-    {
-        $filters = [];
-
-        foreach ($rawFilters as $rawFilter) {
-            $filterParts = [];
-            preg_match('/^([^=~]+)([=~])(.+)$/', $rawFilter, $filterParts);
-
-            if (count($filterParts) !== 4) {
-                throw new \InvalidArgumentException(
-                    sprintf('Provided filter is invalid:%s', $rawFilter)
-                );
+        $results = [];
+        foreach ($ctx->getItems() as $addr => $item) {
+            if ($orphansOnly && !$ctx->isOrphan($addr)) {
+                continue;
             }
-
-            $attribute = $filterParts[1];
-            $operator = $filterParts[2];
-            $value = $filterParts[3];
-
-            $filters[$attribute] = ['operator' => $operator, 'value' => $value];
-        }
-
-        return $filters;
-    }
-
-    /**
-     * Format data into a simple table with only item ids.
-     *
-     * @param array $items
-     * @param Table $table
-     */
-    protected function formatSimpleTable(array $items, Table $table)
-    {
-        $table->setHeaders(['Item id']);
-
-        $rows = [];
-
-        foreach (array_keys($items) as $itemId) {
-            $rows[] = [$itemId];
-        }
-
-        $table->setRows($rows);
-    }
-
-    /**
-     * Format data into a detailed table.
-     *
-     * @param array $items
-     * @param Table $table
-     */
-    protected function formatDetailedTable(array $items, Table $table)
-    {
-        $formatter = $this->getHelper('formatter');
-
-        $table->setHeaders(['Item ids', 'Item data', 'Children']);
-
-        $rows = [];
-
-        foreach ($items as $itemId => $itemData) {
-            $data = 'Type: '.$itemData['type']."\n";
-            $children = '';
-
-            if ('object' === $itemData['type']) {
-                $data .= 'Class: '.$itemData['class']."\n";
-                $data .= 'Object Handle: '.$itemData['object_handle']."\n";
+            if ($typeFilter !== null && ($item['type'] ?? '') !== $typeFilter) {
+                continue;
             }
-
-            $data .= 'Size: '.$formatter->formatMemory($itemData['size'])."\n";
-
-            if ($itemData['is_root']) {
-                $data .= "Is root: Yes\n";
-                $data .= 'Execution Frame: '.$itemData['frame']."\n";
-                $data .= 'Symbol Name: '.$itemData['symbol_name'];
-            } else {
-                $data .= 'Is root: No';
-            }
-
-            if (isset($itemData['children'])) {
-                $childrenData = [];
-                foreach ($itemData['children'] as $attribute => $childId) {
-                    $childrenData[] = $attribute.': '.$childId;
+            if ($classFilter !== null) {
+                $class = $item['class'] ?? '';
+                if (stripos($class, $classFilter) === false) {
+                    continue;
                 }
-                $children = implode("\n", $childrenData);
+            }
+            if ($minSize !== null && ($item['size'] ?? 0) < $minSize) {
+                continue;
             }
 
-            $rows[] = [$itemId, $data, $children];
-            $rows[] = new TableSeparator();
+            $results[$addr] = $item;
         }
 
-        array_pop($rows);
+        $output->writeln(sprintf('<info>Found %d matching items</info>', count($results)));
+        $output->writeln('');
 
-        $table->setRows($rows);
+        $output->writeln(sprintf(
+            '<comment>%-20s %-10s %-50s %10s %s</comment>',
+            'Address',
+            'Type',
+            'Class / Symbol',
+            'Size',
+            'Orphan?'
+        ));
+        $output->writeln(str_repeat('-', 100));
+
+        $shown = 0;
+        foreach ($results as $addr => $item) {
+            if ($shown >= $limit) {
+                $output->writeln(sprintf('... and %d more', count($results) - $limit));
+                break;
+            }
+
+            $label = ($item['type'] ?? '') === 'object'
+                ? ($item['class'] ?? '(anonymous)')
+                : ($item['symbol_name'] ?? '');
+
+            $output->writeln(sprintf(
+                '%-20s %-10s %-50s %10s %s',
+                $addr,
+                $item['type'] ?? '?',
+                strlen($label) > 48 ? '...' . substr($label, -45) : $label,
+                AnalysisContext::formatBytes($item['size'] ?? 0),
+                $ctx->isOrphan($addr) ? 'YES' : 'no'
+            ));
+            $shown++;
+        }
+
+        return Command::SUCCESS;
     }
 }

@@ -1,6 +1,9 @@
 #!/usr/bin/env php
 <?php
 
+// Memory dumps can be 100+ MB; the analyzer needs headroom for two loaded dumps + indexes.
+ini_set('memory_limit', '4G');
+
 require_once __DIR__ . '/../vendor/autoload.php';
 
 $analyzer = new BitOne\PhpMemInfo\Console\Application();
