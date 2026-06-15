@@ -214,6 +214,80 @@ class DiffCommand extends Command
             $shown++;
         }
 
+        // Trace ref-paths for classes that grew
+        if (!empty($diffs)) {
+            $output->writeln('');
+            $output->writeln('<info>== Ref-Paths for Growing Classes ==</info>');
+            $output->writeln('  Sampling new instances of each growing class to show where they are rooted.');
+            $output->writeln('');
+
+            $addrsA = array_keys($ctxA->getItems());
+            $addrsASet = array_flip($addrsA);
+
+            $traced = 0;
+            foreach ($diffs as $class => $d) {
+                if ($d['count_delta'] <= 0) {
+                    continue;
+                }
+                // Skip scalars — only trace objects
+                if (in_array($class, ['string', 'array', 'int', 'bool', 'null', 'float', 'int|float'], true)) {
+                    continue;
+                }
+
+                // Find instances of this class in B that weren't in A (by address)
+                $newInstances = [];
+                foreach ($ctxB->getItems() as $addr => $item) {
+                    if (($item['class'] ?? $item['type'] ?? '') === $class && !isset($addrsASet[$addr])) {
+                        $newInstances[] = $addr;
+                        if (count($newInstances) >= 3) {
+                            break; // Sample up to 3
+                        }
+                    }
+                }
+
+                if (empty($newInstances)) {
+                    continue;
+                }
+
+                $output->writeln(sprintf('  <comment>%s</comment> (+%d instances)', $class, $d['count_delta']));
+
+                foreach ($newInstances as $addr) {
+                    $path = $ctxB->findReferencePath($addr);
+                    if (!empty($path)) {
+                        $pathParts = [];
+                        foreach ($path as $step) {
+                            $label = $ctxB->getItemLabel($step['address']);
+                            $prop = $step['property'] ?? '';
+                            $pathParts[] = $prop ? "$label.\$$prop" : $label;
+                        }
+                        // Show the path, truncated if very long
+                        $pathStr = implode(' -> ', $pathParts);
+                        if (strlen($pathStr) > 120) {
+                            $pathStr = implode(' -> ', array_slice($pathParts, 0, 3))
+                                . ' -> ... -> '
+                                . implode(' -> ', array_slice($pathParts, -2));
+                        }
+                        $output->writeln("    $addr: $pathStr");
+                    } else {
+                        // Orphaned — check for cycle
+                        $cycle = $ctxB->findCycle($addr);
+                        if (!empty($cycle)) {
+                            $cycleParts = array_map(fn($a) => $ctxB->getItemLabel($a), $cycle);
+                            $output->writeln("    $addr: (orphan, cycle: " . implode(' -> ', $cycleParts) . ')');
+                        } else {
+                            $output->writeln("    $addr: (orphan, no cycle)");
+                        }
+                    }
+                }
+                $output->writeln('');
+
+                if (++$traced >= 10) {
+                    $output->writeln('  (showing top 10 growing classes)');
+                    break;
+                }
+            }
+        }
+
         // Cycle detection among new orphans
         if ($showCycles && !empty($newOrphans)) {
             $output->writeln('');
