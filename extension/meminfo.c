@@ -15,6 +15,7 @@
 #include "zend.h"
 #include "SAPI.h"
 #include "zend_API.h"
+#include "zend_closures.h"
 
 #if PHP_VERSION_ID >= 80000
 ZEND_BEGIN_ARG_INFO_EX(arginfo_meminfo_dump, 0, 0, 1)
@@ -226,7 +227,7 @@ int meminfo_visit_item(char * item_identifier, HashTable *visited_items)
     return found;
 }
 
-void meminfo_hash_dump(php_stream *stream, HashTable *ht, zend_bool is_object, HashTable *visited_items, int *first_element)
+void meminfo_hash_dump(php_stream *stream, HashTable *ht, zend_bool is_object, HashTable *visited_items, int *first_element, zval *closure_this_ptr)
 {
     zval *zval;
 
@@ -238,9 +239,21 @@ void meminfo_hash_dump(php_stream *stream, HashTable *ht, zend_bool is_object, H
 
     php_stream_printf(stream, "        \"children\" : {\n");
 
+    /* Emit closure this_ptr as a special child if present */
+    if (closure_this_ptr != NULL && Z_TYPE_P(closure_this_ptr) == IS_OBJECT) {
+        char this_id[24];
+        sprintf(this_id, "%p", Z_OBJ_P(closure_this_ptr));
+        if (!first_child) {
+            php_stream_printf(stream, ",\n");
+        } else {
+            first_child = 0;
+        }
+        php_stream_printf(stream, "            \"~this_ptr\":\"%s\"", this_id);
+    }
+
     zend_hash_internal_pointer_reset_ex(ht, &pos);
     while ((zval = zend_hash_get_current_data_ex(ht, &pos)) != NULL) {
-        char zval_id[17];
+        char zval_id[24];
 
         if (Z_TYPE_P(zval) == IS_INDIRECT) {
             zval = Z_INDIRECT_P(zval);
@@ -300,6 +313,11 @@ void meminfo_hash_dump(php_stream *stream, HashTable *ht, zend_bool is_object, H
     while ((zval = zend_hash_get_current_data_ex(ht, &pos)) != NULL) {
         meminfo_zval_dump(stream, NULL, NULL, zval, visited_items, first_element);
         zend_hash_move_forward_ex(ht, &pos);
+    }
+
+    /* Recurse into the closure this_ptr bound object */
+    if (closure_this_ptr != NULL && Z_TYPE_P(closure_this_ptr) == IS_OBJECT) {
+        meminfo_zval_dump(stream, NULL, NULL, closure_this_ptr, visited_items, first_element);
     }
 }
 
@@ -381,7 +399,30 @@ void meminfo_zval_dump(php_stream * stream, char * frame_label, zend_string * sy
 #endif
 
         if (properties != NULL) {
-            meminfo_hash_dump(stream, properties, 1, visited_items, first_element);
+            /* For Closure objects, get_properties_for(DEBUG) does NOT expose the
+             * bound $this (this_ptr). But get_gc() does. We need this_ptr visible
+             * so ref-path can trace: Closure -> this_ptr -> bound_object.
+             * Without this, closure bindings are invisible and leak chains
+             * through closures cannot be traced. */
+            zval *closure_this_ptr = NULL;
+            if (Z_OBJCE_P(zv) == zend_ce_closure) {
+                /* Use get_gc() to find this_ptr. The zend_closure struct is internal
+                 * and not exposed by zend_closures.h. get_gc() returns this_ptr as
+                 * the first IS_OBJECT entry in the GC table. */
+                zval *gc_table = NULL;
+                int gc_n = 0;
+                zend_object *closure_obj = Z_OBJ_P(zv);
+                if (closure_obj->handlers && closure_obj->handlers->get_gc) {
+                    closure_obj->handlers->get_gc(closure_obj, &gc_table, &gc_n);
+                    for (int i = 0; i < gc_n; i++) {
+                        if (Z_TYPE(gc_table[i]) == IS_OBJECT) {
+                            closure_this_ptr = &gc_table[i];
+                            break;
+                        }
+                    }
+                }
+            }
+            meminfo_hash_dump(stream, properties, 1, visited_items, first_element, closure_this_ptr);
 
 #if PHP_VERSION_ID >= 70400
             zend_release_properties(properties);
@@ -394,7 +435,7 @@ void meminfo_zval_dump(php_stream * stream, char * frame_label, zend_string * sy
         }
     } else if (Z_TYPE_P(zv) == IS_ARRAY) {
         php_stream_printf(stream, ",\n");
-        meminfo_hash_dump(stream, Z_ARRVAL_P(zv), 0, visited_items, first_element);
+        meminfo_hash_dump(stream, Z_ARRVAL_P(zv), 0, visited_items, first_element, NULL);
     } else {
         php_stream_printf(stream, "\n");
     }

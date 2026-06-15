@@ -19,7 +19,7 @@ void meminfo_browse_exec_frames(php_stream *stream,  HashTable *visited_items, i
 void meminfo_browse_class_static_members(php_stream *stream,  HashTable *visited_items, int *first_element);
 
 void meminfo_zval_dump(php_stream * stream, char * frame_label, zend_string * symbol_name, zval * zv, HashTable *visited_items, int *first_element);
-void meminfo_hash_dump(php_stream *stream, HashTable *ht, zend_bool is_object, HashTable *visited_items, int *first_element);
+void meminfo_hash_dump(php_stream *stream, HashTable *ht, zend_bool is_object, HashTable *visited_items, int *first_element, zval *closure_this_ptr);
 void meminfo_browse_zvals_from_symbol_table(php_stream *stream, char * frame_label, HashTable *symbol_table, HashTable * visited_items, int *first_element);
 void meminfo_browse_zvals_from_op_array(php_stream *stream, char * frame_label, zend_op_array *op_array, zend_execute_data *exec_frame, HashTable * visited_items, int *first_element);
 int meminfo_visit_item(char *item_identifier, HashTable *visited_items);
